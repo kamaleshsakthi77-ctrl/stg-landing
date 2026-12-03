@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex"><title>Recorder test</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:#000;color:#fff;font:15px system-ui,sans-serif}
+#v{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+#ui{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:8px 12px;background:linear-gradient(rgba(0,0,0,.6),transparent 35%,transparent 60%,rgba(0,0,0,.75))}
+#line{font-size:28px;line-height:1.3;font-weight:600;max-height:38vh;overflow:hidden}#line small{display:block;font-size:16px;opacity:.6;font-weight:400}
+#stat{font:12px ui-monospace,monospace;white-space:pre-wrap;max-height:34vh;overflow:auto}
+.row{display:flex;gap:8px}button{flex:1;min-height:44px;border:0;border-radius:12px;font:600 15px system-ui;background:#fff;color:#16203F}
+button.on{background:#D23B3B;color:#fff}textarea{width:100%;height:70px;background:#111;color:#fff;border:1px solid #444;border-radius:8px}
+#setup{position:fixed;inset:0;background:#16203F;padding:16px;overflow:auto;display:flex;flex-direction:column;gap:10px}
+</style></head><body>
+<video id="v" playsinline muted></video>
+<div id="setup"><b>Recorder test (nothing is uploaded; all stays on this phone)</b>
+<div>Paste 3 or 4 lines you would say (only used here for matching, not saved or sent):</div>
+<textarea id="lines">First line of my script goes here
+Second line goes here</textarea>
+<div class="row"><button id="go">Open camera and mic</button></div></div>
+<div id="ui" hidden><div id="line"></div><pre id="stat"></pre>
+<div class="row"><button id="rec">Record + listen</button><button id="sr">Listen: on</button><button id="dl">Save log</button></div></div>
+<script>
+const $=i=>document.getElementById(i),S={log:[],t0:0};
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+const L=(k,v)=>{S.log.push({t:S.t0?Math.round(performance.now()-S.t0):0,k,v});};
+let stream,mr,chunks=[],ana,buf,srOn=true,rec=null,heard=[],srStarts=0,srEnds=0,srErr=[],silent=0,maxSilent=0,muted=0,lines=[],cur=0,recording=false,blobSize=0,lastRms=0,lastText='',batt='';
+const norm=s=>s.toLowerCase().replace(/[^a-z0-9஀-௿ ]/g,' ').split(/\s+/).filter(Boolean);
+function score(){const h=new Set(heard.flatMap(norm));const w=norm(lines[cur]||'');return w.length?w.filter(x=>h.has(x)).length/w.length:0}
+function show(){$('line').innerHTML=(lines[cur]||'')+'<small>'+(lines[cur+1]||'')+'</small>'}
+function startSR(){if(!SR||!srOn||!recording)return;rec=new SR();rec.lang='en-IN';rec.continuous=true;rec.interimResults=true;
+ rec.onstart=()=>{srStarts++;L('sr-start')};rec.onend=()=>{srEnds++;L('sr-end');if(recording&&srOn)setTimeout(startSR,250)};
+ rec.onerror=e=>{srErr.push(e.error);L('sr-error',e.error)};
+ rec.onresult=e=>{let t='';for(const r of e.results)t+=r[0].transcript+' ';lastText=t.slice(-80);heard.push(e.results[e.results.length-1][0].transcript);if(heard.length>6)heard.shift();
+  if(score()>=.7&&cur<lines.length-1){cur++;heard=[];show();L('advance',cur)}};
+ try{rec.start()}catch(e){L('sr-throw',String(e))}}
+$('go').onclick=async()=>{lines=$('lines').value.split('\n').filter(x=>x.trim());
+ try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}})}catch(e){alert('Camera/mic blocked: '+e.message);return}
+ $('v').srcObject=stream;$('v').play();$('setup').hidden=true;$('ui').hidden=false;show();
+ const ac=new AudioContext();ana=ac.createAnalyser();ana.fftSize=1024;ac.createMediaStreamSource(new MediaStream(stream.getAudioTracks())).connect(ana);buf=new Float32Array(1024);
+ stream.getAudioTracks()[0].onmute=()=>{muted++;L('track-muted')};stream.getAudioTracks()[0].onunmute=()=>L('track-unmuted');
+ const vt=stream.getVideoTracks()[0].getSettings();L('video',vt.width+'x'+vt.height+'@'+Math.round(vt.frameRate));
+ L('env',{ua:navigator.userAgent,sr:!!SR});
+ if(navigator.getBattery)navigator.getBattery().then(b=>{const u=()=>batt=Math.round(b.level*100)+'%'+(b.charging?' charging':'');u();b.onlevelchange=u});
+ try{navigator.wakeLock&&navigator.wakeLock.request('screen')}catch(e){}
+ setInterval(tick,1000)};
+function tick(){ana.getFloatTimeDomainData(buf);let s=0;for(const x of buf)s+=x*x;lastRms=Math.sqrt(s/buf.length);
+ if(recording){S.log.push({t:Math.round(performance.now()-S.t0),k:'rms',v:+lastRms.toFixed(4)});if(lastRms<.0005){silent++;maxSilent=Math.max(maxSilent,silent)}else silent=0}
+ const secs=recording?Math.round((performance.now()-S.t0)/1000):0;
+ $('stat').textContent=`REC ${recording?'ON':'off'} ${Math.floor(secs/60)}:${String(secs%60).padStart(2,'0')}   battery ${batt}\nmic level ${lastRms.toFixed(3)}  longest silence ${maxSilent}s  track mutes ${muted}\nlisten ${SR?(srOn?'on':'off'):'NOT SUPPORTED'}  starts ${srStarts} ends ${srEnds} errors ${srErr.join(',')||'-'}\nline match ${Math.round(score()*100)}%  line ${cur+1}/${lines.length}\nheard: ${lastText}\nfile so far ${(blobSize/1e6).toFixed(1)} MB`}
+$('sr').onclick=()=>{srOn=!srOn;$('sr').textContent='Listen: '+(srOn?'on':'off');if(srOn)startSR();else try{rec&&rec.stop()}catch(e){}};
+$('rec').onclick=()=>{if(!recording){chunks=[];blobSize=0;S.t0=performance.now();S.log=S.log.filter(x=>x.k==='video'||x.k==='env');recording=true;
+ const mime=['video/mp4;codecs=avc1','video/webm;codecs=vp9,opus','video/webm'].find(m=>MediaRecorder.isTypeSupported(m));
+ mr=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:10e6,audioBitsPerSecond:128e3});L('mime',mime);
+ mr.ondataavailable=e=>{chunks.push(e.data);blobSize+=e.data.size};mr.onstop=()=>{const b=new Blob(chunks,{type:mr.mimeType});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='test_take.'+(mr.mimeType.includes('mp4')?'mp4':'webm');a.click()};
+ mr.start(10000);$('rec').textContent='Stop';$('rec').className='on';startSR()}
+ else{recording=false;mr.stop();try{rec&&rec.stop()}catch(e){}$('rec').textContent='Record + listen';$('rec').className=''}};
+$('dl').onclick=()=>{S.log.push({t:0,k:'summary',v:{srStarts,srEnds,srErr,maxSilent,muted,blobSize,seconds:Math.round((performance.now()-S.t0)/1000)}});
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(S.log)],{type:'application/json'}));a.download='test_log.json';a.click()};
+</script></body></html>
